@@ -42,6 +42,7 @@ public sealed class JsonRpcCallContext : IDisposable
 {
     private readonly CancellationTokenSource _cts;
     private readonly List<Func<ValueTask>> _cleanup = new();
+    private int _completed;
 
     public JsonRpcCallContext(JsonRpcRequest request, CancellationToken parent = default)
     {
@@ -61,7 +62,20 @@ public sealed class JsonRpcCallContext : IDisposable
 
     public IDictionary<object, object?> Items { get; set; } = new Dictionary<object, object?>();
 
-    public void Cancel() => _cts.Cancel();
+    public void Cancel()
+    {
+        if (Volatile.Read(ref _completed) != 0)
+            return;
+
+        try
+        {
+            _cts.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+            // the call completed and disposed its token source concurrently
+        }
+    }
 
     public void OnCompleted(Func<ValueTask> callback)
     {
@@ -91,10 +105,11 @@ public sealed class JsonRpcCallContext : IDisposable
             }
         }
 
-        _cts.Dispose();
+        if (Interlocked.Exchange(ref _completed, 1) == 0)
+            _cts.Dispose();
     }
 
-    public void Dispose() => _cts.Cancel();
+    public void Dispose() => Cancel();
 }
 
 /// <summary>A streamed reply, produced for a single (non batch) call.</summary>
